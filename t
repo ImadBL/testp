@@ -1,14 +1,16 @@
 ----
-I feel like we’re spending a lot of time in discussions, like we did this morning, and we haven’t made much progress on the solution. I think we’d move faster if we held separate meetings for each topic.
-
-
-
-Bonjour,
-
-Lors du point de ce matin sur le batch de purge, nous avons consacré beaucoup de temps à des questions de détail et peu avancé sur la solution à mettre en œuvre.
-
-Je vous propose de travailler directement avec l’équipe ISPL lors des prochains points techniques. Cela nous permettrait de prendre les décisions plus rapidement et de dégager du temps cette semaine pour finaliser le batch.
-
-Tristan pourrait contribuer à la documentation ou avancer sur d’autres sujets. Si nous avons besoin de son avis sur un point précis, nous pourrons prévoir un échange dédié avec lui.
-
-Est-ce que cette organisation vous convient ?
+| Séance | Préparation — 1 journée | Présentation — 1 h 30 |
+|---|---|---|
+| 1 | Mercredi 25/11 | Jeudi 26/11 |
+| 2 | Vendredi 27/11 | Lundi 30/11 |
+| 3 | Mardi 01/12 | Mercredi 02/12 |
+| 4 | Jeudi 03/12 | Vendredi 04/12 |
+| 5 | Lundi 07/12 | Mardi 08/12 |
+| 6 | Mercredi 09/12 | Jeudi 10/12 |
+| 7 | Vendredi 11/12 | Lundi 14/12 |
+| 8 | Mardi 15/12 | Mercredi 16/12 |
+| 9 | Jeudi 17/12 | Vendredi 18/12 |
+| 10 | Lundi 21/12 | Mardi 22/12 |
+| 11 | Mercredi 23/12 | Jeudi 24/12 |
+| 12 | Lundi 28/12 | Mardi 29/12 |
+| 13 | Mercredi 30/12 | Jeudi 31/12 |
