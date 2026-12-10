@@ -4,6 +4,7 @@
  * Compatible avec les projets Node CommonJS et ES modules.
  *
  * node export-java-sources.js "C:\\projets\\mon-app" "C:\\exports\\code.txt"
+ * node export-java-sources.js ./mon-app ./code.txt --max --zip --overwrite
  * node export-java-sources.js ./mon-app ./code.txt --readable
  * node export-java-sources.js ./mon-app ./code.txt --jsonl
  * node export-java-sources.js ./mon-app ./code.txt --include-imports --include-tests
@@ -11,8 +12,9 @@
  * node export-java-sources.js --help
  *
  * Par defaut : texte pour IA avec index et separateurs BEGIN/END FILE.
- * Seul Java est compacte : indentation et lignes vides hors commentaires
- * multilignes et chaines. Les autres formats gardent leur mise en forme.
+ * Compactage par format : Java, JSON, CSS, properties et balises XML.
+ * --max : un objet JSON par fichier/ligne ; retours significatifs encodes.
+ * --zip : archive ZIP du TXT, sans module npm supplementaire.
  * Les declarations import Java et les fichiers/dossiers de tests sont exclus.
  * --include-imports / --include-tests permettent de les reinclure.
  * --readable : sans compactage. --jsonl : ancien format JSON.
@@ -58,6 +60,10 @@
   node export-java-sources.js <projet> [sortie.txt] [options]
 
 Options :
+  --max               Une seule ligne JSON par fichier, sans index repete.
+                      Compactage Java/JSON/CSS/properties et balises XML.
+                      Les retours significatifs des autres formats sont encodes.
+  --zip               Creer aussi une archive ZIP du TXT (compression niveau 9).
   --readable          Texte avec index, sans compactage de l'indentation.
   --jsonl             Un objet JSON par ligne (ancien format).
                       Par defaut : texte pour IA, Java compacte prudemment.
@@ -80,8 +86,12 @@ fichiers JS/TS *.test.* et *.spec.*, testng.xml et junit-platform.properties.
 Les fichiers de configuration et les commentaires sont inclus.
 --readable --include-imports conserve la mise en forme et les imports.
 Ajouter --include-tests pour inclure egalement les fichiers de tests.
-Le mode IA conserve les commentaires et les chaines Java, ainsi que la mise
-en forme XML, YAML, SQL, etc. Il garde de vrais retours a la ligne.
+Le compactage preserve les chaines et commentaires. Java/JSON/CSS/properties
+et les balises XML sont compactes selon leur syntaxe. Le texte entre balises
+XML, YAML, Markdown, JS/TS, SQL et les scripts restent preserves.
+--max encode les retours a la ligne significatifs en \\n : une ligne par fichier.
+Le ZIP reduit les octets, pas la quantite de texte une fois decompresse.
+Le ZIP est construit en memoire : pour un tres gros export, omettre --zip.
 Java avec echappements Unicode : imports et mise en forme conserves par prudence.
 --ext filtre uniquement par extension, sans les noms speciaux (Dockerfile, etc.).
 `;
@@ -95,6 +105,8 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
   const positional = [];
   let format = 'ai';
   let overwrite = false;
+  let maximum = false;
+  let zip = false;
   let includeImports = false;
   let includeTests = false;
   let customExtensions = false;
@@ -104,6 +116,8 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
     const arg = args[i];
     if (arg === '--readable') format = 'readable';
     else if (arg === '--jsonl') format = 'jsonl';
+    else if (arg === '--max') maximum = true;
+    else if (arg === '--zip') zip = true;
     else if (arg === '--include-imports') includeImports = true;
     else if (arg === '--include-tests') includeTests = true;
     else if (arg === '--overwrite') overwrite = true;
@@ -128,6 +142,8 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
   }
 
   if (!positional.length || positional.length > 2) throw new Error(help);
+  if (maximum && format === 'readable') throw new Error('--max et --readable sont incompatibles.');
+  if (maximum) format = 'jsonl';
   // fatal avoids silently replacing undecodable characters in source files.
   const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
   const root = await fs.realpath(path.resolve(positional[0]));
@@ -147,6 +163,17 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
     if (error.code !== 'ENOENT') throw error;
   }
   if (outputExists && !overwrite) throw new Error('La sortie existe deja. Utilisez un autre nom ou --overwrite.');
+
+  const zipOutput = zip ? output.slice(0, -4) + '.zip' : null;
+  if (zipOutput) {
+    try {
+      const stat = await fs.lstat(zipOutput);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('La sortie ZIP ne designe pas un fichier ordinaire.');
+      if (!overwrite) throw new Error('Le ZIP existe deja. Utilisez --overwrite.');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
 
   const files = [];
   const issues = [];
@@ -283,6 +310,183 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
     return result.join('');
   }
 
+function foldCodeWhitespace(source, javaMode = true) {
+  if (javaMode && /\\u+[\da-fA-F]{4}/.test(source)) return source;
+  const output = [];
+  let space = false;
+  function emit(value) {
+    if (space && output.length && !/[\t \r\n\f]$/.test(output[output.length - 1])) output.push(' ');
+    output.push(value);
+    space = false;
+  }
+  for (let i = 0; i < source.length;) {
+    if (/[\t \r\n\f]/.test(source[i])) { space = true; i++; continue; }
+    let end;
+    if (javaMode && source.startsWith('//', i)) {
+      end = i + 2;
+      while (end < source.length && source[end] !== '\r' && source[end] !== '\n') end++;
+      if (end < source.length) end += source.startsWith('\r\n', end) ? 2 : 1;
+    } else if (source.startsWith('/*', i)) {
+      const close = source.indexOf('*/', i + 2);
+      end = close < 0 ? source.length : close + 2;
+    } else if (javaMode && source.startsWith('"""', i)) {
+      end = i + 3;
+      while (end < source.length) {
+        if (source[end] === '\\') end += 2;
+        else if (source.startsWith('"""', end)) { end += 3; break; }
+        else end++;
+      }
+    } else if (source[i] === '"' || source[i] === "'") {
+      const quote = source[i];
+      end = i + 1;
+      while (end < source.length) {
+        if (source[end] === '\\') end += 2;
+        else if (source[end++] === quote) break;
+      }
+    } else {
+      end = i + (source[i] === '\\' && i + 1 < source.length ? 2 : 1);
+    }
+    emit(source.slice(i, end));
+    i = end;
+  }
+  return output.join('');
+}
+
+function compactJson(source) {
+  const bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const text = bom ? source.slice(1) : source;
+  try { JSON.parse(text); } catch { return source; }
+  let quoted = false;
+  const result = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (quoted) {
+      result.push(char);
+      if (char === '\\' && i + 1 < text.length) result.push(text[++i]);
+      else if (char === '"') quoted = false;
+    } else if (char === '"') {
+      quoted = true; result.push(char);
+    } else if (!/[\t \r\n]/.test(char)) result.push(char);
+  }
+  return bom + result.join('');
+}
+
+function compactXmlMarkup(source) {
+  const output = [];
+  for (let i = 0; i < source.length;) {
+    if (source[i] !== '<') { output.push(source[i++]); continue; }
+    let end;
+    if (source.startsWith('<!--', i) || source.startsWith('<![CDATA[', i) || source.startsWith('<?', i)) {
+      const marker = source.startsWith('<!--', i) ? '-->' : source.startsWith('<![CDATA[', i) ? ']]>' : '?>';
+      const close = source.indexOf(marker, i + 2);
+      end = close < 0 ? source.length : close + marker.length;
+      output.push(source.slice(i, end)); i = end; continue;
+    }
+    if (!/^<\/?[A-Za-z_][\w:.-]*/.test(source.slice(i))) {
+      // Declarations (including DOCTYPE/internal subsets) are kept verbatim.
+      let quote = '', brackets = 0;
+      end = i + 1;
+      while (end < source.length) {
+        const c = source[end++];
+        if (quote) { if (c === quote) quote = ''; }
+        else if (c === '"' || c === "'") quote = c;
+        else if (c === '[') brackets++;
+        else if (c === ']') brackets--;
+        else if (c === '>' && brackets === 0) break;
+      }
+      output.push(source.slice(i, end)); i = end; continue;
+    }
+    let quote = '', space = false;
+    const tag = [];
+    end = i;
+    for (; end < source.length; end++) {
+      const c = source[end];
+      if (quote) {
+        tag.push(c);
+        if (c === quote) quote = '';
+      } else if (c === '"' || c === "'") {
+        if (space) tag.push(' ');
+        space = false; quote = c; tag.push(c);
+      } else if (/[\t \r\n]/.test(c)) {
+        space = true;
+      } else {
+        if (space && c !== '>' && c !== '/') tag.push(' ');
+        space = false; tag.push(c);
+        if (c === '>') { end++; break; }
+      }
+    }
+    output.push(tag.join('')); i = end;
+  }
+  return output.join('');
+}
+
+function compactProperties(source) {
+  const output = [];
+  let continued = false;
+  for (const raw of source.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) || []) {
+    if (!raw) continue;
+    const ending = raw.match(/(?:\r\n|\r|\n)$/)?.[0] || '';
+    const line = ending ? raw.slice(0, -ending.length) : raw;
+    const trimmed = line.replace(/^[\t \f]+/, '');
+    if (!continued && !trimmed) continue;
+    output.push(continued ? raw : trimmed + ending);
+    if (!continued && /^[#!]/.test(trimmed)) continued = false;
+    else continued = ((line.match(/\\+$/)?.[0].length || 0) % 2) === 1;
+  }
+  return output.join('');
+}
+
+function compactForAI(source, file, maximum) {
+  const ext = /\.([^.\/\\]+)$/.exec(file)?.[1].toLowerCase();
+  if (ext === 'java') return maximum ? foldCodeWhitespace(source, true) : compactJava(source);
+  if (ext === 'json') return compactJson(source);
+  if (['xml', 'xsd', 'xsl', 'xslt', 'wsdl', 'jrxml', 'jrtx', 'tld', 'xhtml'].includes(ext)) return compactXmlMarkup(source);
+  if (ext === 'properties') return compactProperties(source);
+  if (ext === 'css') return foldCodeWhitespace(source, false);
+  // Preserve YAML indentation, Markdown paragraphs, JS/TS automatic semicolon
+  // insertion, templates, shell heredocs and SQL literals. --max still puts
+  // EVERY exported file on one JSON line, with significant newlines escaped.
+  return source;
+}
+
+function crc32(bytes) {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = table[(crc ^ byte) & 255] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makeZipEntry(name, data, compressed) {
+  const filename = Buffer.from(name, 'utf8');
+  if (data.length > 0xffffffff || compressed.length > 0xffffffff || filename.length > 65535) throw new Error('Export trop volumineux pour ZIP standard.');
+  const checksum = crc32(data);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
+  local.writeUInt16LE(8, 8); local.writeUInt16LE(0x21, 12);
+  local.writeUInt32LE(checksum, 14);
+  local.writeUInt32LE(compressed.length, 18); local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(filename.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(0x0800, 8); central.writeUInt16LE(8, 10);
+  central.writeUInt16LE(0x21, 14); central.writeUInt32LE(checksum, 16);
+  central.writeUInt32LE(compressed.length, 20); central.writeUInt32LE(data.length, 24);
+  central.writeUInt16LE(filename.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8); end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + filename.length, 12);
+  end.writeUInt32LE(local.length + filename.length + compressed.length, 16);
+  return Buffer.concat([local, filename, compressed, central, filename, end]);
+}
+
   const relativePath = file => path.relative(root, file).split(path.sep).join('/');
 
   async function walk(directory) {
@@ -320,7 +524,7 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
       const header = [
         `PROJECT: ${path.basename(root)}`,
         `SELECTED FILES: ${files.length}`,
-        `FORMAT: ${format === 'ai' ? 'AI text; Java indentation and empty lines reduced outside strings/block comments' : 'Original source formatting'}`,
+        `FORMAT: ${format === 'ai' ? 'AI text; whitespace reduced where supported by source format' : 'Original source formatting'}`,
         'SCOPE: selected text sources/configuration; build/dependency directories excluded.',
         `JAVA IMPORTS: ${includeImports ? 'included' : 'removed when safely recognized; Java with Unicode escapes kept intact'}.`,
         `TESTS: ${includeTests ? 'included' : 'excluded by conventional directory/file names; directory exclusions include descendants'}.`,
@@ -349,10 +553,10 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
       const relative = relativePath(file);
       const java = path.extname(file).toLowerCase() === '.java';
       if (java && !includeImports) code = stripJavaImports(code);
-      const content = format === 'ai' && java
-        ? compactJava(code) : code;
+      const content = maximum || format === 'ai'
+        ? compactForAI(code, file, maximum) : code;
       const block = format === 'jsonl'
-        ? JSON.stringify({ file: relative, code }) + '\n'
+        ? JSON.stringify({ file: relative, code: content }) + '\n'
         : `===== BEGIN FILE: ${relative} =====\n${content}${content.endsWith('\n') ? '' : '\n'}===== END FILE: ${relative} =====\n`;
       await handle.writeFile(block, 'utf8');
       exported++;
@@ -387,6 +591,23 @@ Java avec echappements Unicode : imports et mise en forme conserves par prudence
   }
 
   const size = (await fs.stat(output)).size;
+  if (zipOutput) {
+    const { deflateRaw } = await import('node:zlib');
+    const data = await fs.readFile(output);
+    const compressed = await new Promise((resolve, reject) =>
+      deflateRaw(data, { level: 9 }, (error, value) => error ? reject(error) : resolve(value)));
+    const archive = makeZipEntry(path.basename(output), data, compressed);
+    const archiveDirectory = await fs.mkdtemp(path.join(path.dirname(output), '.source-export-zip-'));
+    const temporaryArchive = path.join(archiveDirectory, 'export.zip');
+    try {
+      await fs.writeFile(temporaryArchive, archive, { flag: 'wx' });
+      if (overwrite) await fs.rename(temporaryArchive, zipOutput);
+      else await fs.copyFile(temporaryArchive, zipOutput, fs.constants.COPYFILE_EXCL);
+    } finally {
+      await fs.rm(archiveDirectory, { recursive: true, force: true });
+    }
+    console.log(`ZIP : ${zipOutput} (${archive.length} octets ; TXT : ${size} octets).`);
+  }
   console.log(`${exported} fichier(s) exporte(s), ${size} octets : ${output}`);
   console.log(`Imports Java retires : ${removedImports} ; chemins de tests exclus : ${excludedTestPaths}.`);
   if (unicodeImportsPreserved) console.log(`${unicodeImportsPreserved} fichier(s) Java avec echappements Unicode conserve(s) avec leurs imports.`);
