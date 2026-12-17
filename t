@@ -1,10 +1,8 @@
 ---
-Bonjour,
+Hi,
 
-J'ai réussi à réinitialiser mon SecurID avec l'aide de l'équipe sécurité et de Julien. J'ai pu me reconnecter hier en fin d'après-midi, car il fallait attendre un peu après la réinitialisation. Je suis maintenant bien connecté.
+Could we move the video presentation to tomorrow? I'm not quite ready for it yet.
 
-Désolé de ne pas avoir donné de nouvelles hier.
+In the meantime, I'll be available if you have any questions about ISPL, and I'm continuing to work on finishing the necessary merges for the purge.
 
-Mon téléphone professionnel est le : 06 10 26 66 14.
-
-Bonne journée,
+Thanks!
