@@ -1,2 +1,2 @@
 ---
-Migrating from AngularJS (v1) to the latest version of Angular is not feasible right now due to the extensive front-end functionality and the large volume of code. It carries a high risk of regressions and would require a significant effort—estimated at a minimum of 300 person-days, or potentially more. As an alternative, we can adopt Never-Ending Support (NES) for AngularJS. This allows us to avoid an immediate migration to modern Angular while ensuring the application remains secure and maintained.
+He doesn't even know what he's talking about. The whole thing comes down to budget—you need to check with Laurent. If he has a budget of over 300 man-days dedicated to this project, you can go ahead with it.
