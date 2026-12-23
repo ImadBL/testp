@@ -1,16 +1,6 @@
 ---
-Hi team,
+I’m not sure why Meady invited us to the IDP team’s sprint planning. I don’t think our attendance is required. With so many meetings, we won’t have enough time to make progress on our tasks.
 
-I need to clarify how v1 will communicate with v2, specifically what data v2 will receive from v1.
+Bala, I suggest you only attend their meetings when they have specific questions for you or need your input. I’ll send an email to clarify this.
 
-Since v2 will be hosted in the cloud, we need to prepare the full technical foundation (architecture/setup) first. Could you confirm whether an API is the right approach for transferring documents between the two applications?
-
-Regarding OCR and cross-checking, could you share:
-
-The name of the API to use
-
-How to integrate/call it
-
-Whether it can run locally (on-prem / self-hosted) or if it's cloud-only
-
-The expected input and output formats/payloads
+Bonjour Meady, nos matinées sont déjà bien chargées avec la transition vers l’équipe ISPL et les autres réunions BPM. Nous ne pourrons donc pas participer systématiquement au sprint planning de l’équipe IDP. Pourrais-tu nous inviter uniquement lorsque vous avez des questions précises ou besoin de notre contribution ? Merci pour ta compréhension.
