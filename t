@@ -1,94 +1,71 @@
 ---
-package com.bnpp.leasing.batchcasepurge.service;
 
-import com.bnpp.leasing.batchcasepurge.client.AmxClient;
-import com.bnpp.leasing.batchcasepurge.domain.CaseInfo;
-import com.bnpp.leasing.batchcasepurge.domain.CaseType;
+const fs = require("fs");
+const path = require("path");
 
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+const root = process.cwd();
+const output = path.join(root, "batch-case-purge-sources.txt");
 
-import org.springframework.stereotype.Service;
+const excludedDirectories = new Set([
+    ".git",
+    ".idea",
+    "target",
+    "node_modules",
+    "tibco-ws",
+    "test",
+    "logs",
+    "data"
+]);
 
-import java.util.List;
+const extensions = new Set([
+    ".java",
+    ".xml",
+    ".yml",
+    ".yaml",
+    ".sql",
+    ".html",
+    ".properties"
+]);
 
-@Slf4j
-@Service
-@RequiredArgsConstructor
-public class CaseDiscoveryService {
+const files = [];
 
-    private final AmxClient amxClient;
-    private final FileImportPersistenceService persistenceService;
+function scan(directory) {
+    for (const entry of fs.readdirSync(directory, {
+        withFileTypes: true
+    })) {
+        const fullPath = path.join(directory, entry.name);
 
-    public int discover(
-            CaseType caseType,
-            String businessReference) {
+        if (entry.isDirectory()) {
+            if (!excludedDirectories.has(entry.name)) {
+                scan(fullPath);
+            }
+            continue;
+        }
 
-        validate(caseType, businessReference);
+        if (!extensions.has(path.extname(entry.name))) {
+            continue;
+        }
 
-        log.info(
-                "Searching AMX cases: type={}, reference={}",
-                caseType, businessReference
+        const relativePath = path.relative(root, fullPath);
+
+        const content = fs.readFileSync(fullPath, "utf8")
+            .replace(/\r\n/g, "\n")
+            .split("\n")
+            .filter(line => line.trim() !== "")
+            .join("\n");
+
+        files.push(
+            `\n${"=".repeat(80)}\n` +
+            `FILE: ${relativePath}\n` +
+            `${"=".repeat(80)}\n` +
+            content
         );
-
-        List<CaseInfo> cases =
-                amxClient.findCasesByBusinessReference(
-                        caseType,
-                        businessReference
-                );
-
-        if (cases == null) {
-            throw new IllegalStateException(
-                    "AMX response must not be null"
-            );
-        }
-
-        if (cases.isEmpty()) {
-            log.info(
-                    "No case found: type={}, reference={}",
-                    caseType, businessReference
-            );
-
-            return 0;
-        }
-
-        int insertedCount = persistenceService.saveCases(
-                caseType,
-                businessReference,
-                cases
-        );
-
-        log.info(
-                "Discovery completed: type={}, reference={}, "
-                        + "found={}, inserted={}",
-                caseType,
-                businessReference,
-                cases.size(),
-                insertedCount
-        );
-
-        return insertedCount;
-    }
-
-    private void validate(
-            CaseType caseType,
-            String businessReference) {
-
-        if (caseType != CaseType.CS_CONTRACT
-                && caseType != CaseType.PAYOUT_CONTRACT) {
-
-            throw new IllegalArgumentException(
-                    "Unsupported case type for file discovery: "
-                            + caseType
-            );
-        }
-
-        if (businessReference == null
-                || businessReference.isBlank()) {
-
-            throw new IllegalArgumentException(
-                    "Business reference must not be blank"
-            );
-        }
     }
 }
+
+scan(root);
+
+fs.writeFileSync(output, files.join("\n"), "utf8");
+
+console.log(`Exported files: ${files.length}`);
+console.log(`Output: ${output}`);
