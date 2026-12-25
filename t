@@ -1,477 +1,523 @@
-----
+@Column(name = "TBC_PURGED")
+private long tbcPurged;
+
+@Column(name = "PAYOUT_PROPOSAL_PURGED")
+private long payoutProposalPurged;
+
+@Column(name = "PAYOUT_CONTRACT_PURGED")
+private long payoutContractPurged;
+
+@Column(name = "CS_CONTRACT_PURGED")
+private long csContractPurged;
+
+@Column(name = "TBC_PURGE_ERROR")
+private long tbcPurgeError;
+
+@Column(name = "PAYOUT_PROPOSAL_PURGE_ERROR")
+private long payoutProposalPurgeError;
+
+@Column(name = "PAYOUT_CONTRACT_PURGE_ERROR")
+private long payoutContractPurgeError;
+
+@Column(name = "CS_CONTRACT_PURGE_ERROR")
+private long csContractPurgeError;
 
 
-package com.bnpp.leasing.batchcasepurge.scheduler;
 
-import com.bnpp.leasing.batchcasepurge.service.ProcessingWindowService;
 
-import lombok.extern.slf4j.Slf4j;
 
-import org.springframework.batch.core.job.Job;
-import org.springframework.batch.core.job.JobExecution;
-import org.springframework.batch.core.job.parameters.JobParametersBuilder;
-import org.springframework.batch.core.launch.JobLauncher;
-import org.springframework.batch.core.BatchStatus;
 
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.stereotype.Component;
+public long getPurgedCount(CaseType caseType) {
 
-import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+    return switch (caseType) {
 
-@Slf4j
-@Component
-public class BatchScheduler {
+        case TBC -> tbcPurged;
 
-    private final JobLauncher jobLauncher;
-    private final ProcessingWindowService windowService;
+        case PAYOUT_PROPOSAL -> payoutProposalPurged;
 
-    private final Job fileImportJob;
-    private final Job archiveJob;
-    private final Job filePurgeJob;
-    private final Job tbcJob;
+        case PAYOUT_CONTRACT -> payoutContractPurged;
 
-    private final Job purgeReportInitJob;
-    private final Job purgeReportFinalizeJob;
-    private final Job purgeNotificationJob;
+        case CS_CONTRACT -> csContractPurged;
+    };
+}
 
-    private final AtomicBoolean importRunning =
-            new AtomicBoolean(false);
+public long getErrorCount(CaseType caseType) {
 
-    private final AtomicBoolean archiveRunning =
-            new AtomicBoolean(false);
+    return switch (caseType) {
 
-    private final AtomicBoolean purgeRunning =
-            new AtomicBoolean(false);
+        case TBC -> tbcPurgeError;
 
-    private final AtomicBoolean notificationRunning =
-            new AtomicBoolean(false);
+        case PAYOUT_PROPOSAL -> payoutProposalPurgeError;
 
-    public BatchScheduler(
+        case PAYOUT_CONTRACT -> payoutContractPurgeError;
 
-            JobLauncher jobLauncher,
-            ProcessingWindowService windowService,
+        case CS_CONTRACT -> csContractPurgeError;
+    };
+}
 
-            @Qualifier("fileImportJob")
-            Job fileImportJob,
+public void setPurgedCount(
+        CaseType caseType,
+        long count) {
 
-            @Qualifier("archiveJob")
-            Job archiveJob,
+    switch (caseType) {
 
-            @Qualifier("filePurgeJob")
-            Job filePurgeJob,
+        case TBC -> tbcPurged = count;
 
-            @Qualifier("tbcJob")
-            Job tbcJob,
+        case PAYOUT_PROPOSAL ->
+                payoutProposalPurged = count;
 
-            @Qualifier("purgeReportInitJob")
-            Job purgeReportInitJob,
+        case PAYOUT_CONTRACT ->
+                payoutContractPurged = count;
 
-            @Qualifier("purgeReportFinalizeJob")
-            Job purgeReportFinalizeJob,
-
-            @Qualifier("purgeNotificationJob")
-            Job purgeNotificationJob) {
-
-        this.jobLauncher = jobLauncher;
-        this.windowService = windowService;
-
-        this.fileImportJob = fileImportJob;
-        this.archiveJob = archiveJob;
-        this.filePurgeJob = filePurgeJob;
-        this.tbcJob = tbcJob;
-
-        this.purgeReportInitJob = purgeReportInitJob;
-        this.purgeReportFinalizeJob = purgeReportFinalizeJob;
-        this.purgeNotificationJob = purgeNotificationJob;
+        case CS_CONTRACT ->
+                csContractPurged = count;
     }
+}
 
-    @Scheduled(
-            cron = "${retention.cron.file-import}",
-            zone = "${retention.window.zone:Europe/Paris}"
-    )
-    public void runFileImport() {
+public void setErrorCount(
+        CaseType caseType,
+        long count) {
 
-        executeScheduledJob(
-                fileImportJob,
-                importRunning,
-                true
-        );
-    }
+    switch (caseType) {
 
-    @Scheduled(
-            cron = "${retention.cron.archive}",
-            zone = "${retention.window.zone:Europe/Paris}"
-    )
-    public void runArchive() {
+        case TBC -> tbcPurgeError = count;
 
-        executeScheduledJob(
-                archiveJob,
-                archiveRunning,
-                true
-        );
-    }
+        case PAYOUT_PROPOSAL ->
+                payoutProposalPurgeError = count;
 
-    @Scheduled(
-            cron = "${retention.cron.purge-cycle}",
-            zone = "${retention.window.zone:Europe/Paris}"
-    )
-    public void runPurgeCycle() {
+        case PAYOUT_CONTRACT ->
+                payoutContractPurgeError = count;
 
-        if (!windowService.canTakeNewWork()) {
-            return;
-        }
-
-        if (!purgeRunning.compareAndSet(false, true)) {
-
-            log.info("Purge cycle already running");
-
-            return;
-        }
-
-        String cycleId = UUID.randomUUID().toString();
-
-        boolean reportInitialized = false;
-
-        try {
-
-            log.info(
-                    "Starting purge cycle: {}",
-                    cycleId
-            );
-
-            runJob(
-                    purgeReportInitJob,
-                    cycleId
-            );
-
-            reportInitialized = true;
-
-            if (windowService.canTakeNewWork()) {
-
-                runPurgeJob(
-                        filePurgeJob,
-                        cycleId
-                );
-            }
-
-            if (windowService.canTakeNewWork()) {
-
-                runPurgeJob(
-                        tbcJob,
-                        cycleId
-                );
-            }
-
-        } catch (Exception exception) {
-
-            log.error(
-                    "Purge cycle failed: {}",
-                    cycleId,
-                    exception
-            );
-
-        } finally {
-
-            try {
-
-                if (reportInitialized) {
-
-                    runJob(
-                            purgeReportFinalizeJob,
-                            cycleId
-                    );
-                }
-
-            } catch (Exception exception) {
-
-                log.error(
-                        "Unable to finalize purge report: {}",
-                        cycleId,
-                        exception
-                );
-
-            } finally {
-
-                purgeRunning.set(false);
-            }
-        }
-    }
-
-    @Scheduled(
-            cron = "${retention.cron.purge-notification}",
-            zone = "${retention.window.zone:Europe/Paris}"
-    )
-    public void runPurgeNotification() {
-
-        executeScheduledJob(
-                purgeNotificationJob,
-                notificationRunning,
-                false
-        );
-    }
-
-    private void runPurgeJob(
-            Job job,
-            String cycleId) {
-
-        try {
-
-            runJob(job, cycleId);
-
-        } catch (Exception exception) {
-
-            log.error(
-                    "Purge job failed: job={}, cycle={}",
-                    job.getName(),
-                    cycleId,
-                    exception
-            );
-        }
-    }
-
-    private void executeScheduledJob(
-            Job job,
-            AtomicBoolean running,
-            boolean requiresProcessingWindow) {
-
-        if (requiresProcessingWindow
-                && !windowService.canTakeNewWork()) {
-
-            return;
-        }
-
-        if (!running.compareAndSet(false, true)) {
-
-            log.info(
-                    "Job already running: {}",
-                    job.getName()
-            );
-
-            return;
-        }
-
-        try {
-
-            runJob(
-                    job,
-                    UUID.randomUUID().toString()
-            );
-
-        } catch (Exception exception) {
-
-            log.error(
-                    "Scheduled job failed: {}",
-                    job.getName(),
-                    exception
-            );
-
-        } finally {
-
-            running.set(false);
-        }
-    }
-
-    private void runJob(
-            Job job,
-            String executionId) throws Exception {
-
-        var parameters = new JobParametersBuilder()
-
-                .addString(
-                        "executionId",
-                        executionId
-                )
-
-                .addLong(
-                        "timestamp",
-                        System.currentTimeMillis()
-                )
-
-                .toJobParameters();
-
-        JobExecution execution =
-                jobLauncher.run(job, parameters);
-
-        log.info(
-                "Job execution: name={}, id={}, status={}",
-                job.getName(),
-                execution.getId(),
-                execution.getStatus()
-        );
-
-        if (execution.getStatus() != BatchStatus.COMPLETED) {
-
-            throw new IllegalStateException(
-                    "Job did not complete successfully: "
-                            + job.getName()
-                            + ", status="
-                            + execution.getStatus()
-            );
-        }
+        case CS_CONTRACT ->
+                csContractPurgeError = count;
     }
 }
 
 
 
-package com.bnpp.leasing.batchcasepurge.config;
 
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 
-import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
-@Configuration
-@EnableScheduling
-public class SchedulingConfiguration {
 
-    @Bean
-    public ThreadPoolTaskScheduler taskScheduler() {
 
-        ThreadPoolTaskScheduler scheduler =
-                new ThreadPoolTaskScheduler();
+package com.bnpp.leasing.batchcasepurge.dto;
 
-        scheduler.setPoolSize(4);
+import com.bnpp.leasing.batchcasepurge.domain.CaseType;
 
-        scheduler.setThreadNamePrefix(
-                "retention-scheduler-"
-        );
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Map;
 
-        scheduler.setWaitForTasksToCompleteOnShutdown(
-                true
-        );
+public record PurgeMetricsDTO(
+        Map<CaseType, Long> counts) {
 
-        scheduler.setAwaitTerminationSeconds(60);
+    public PurgeMetricsDTO {
 
-        return scheduler;
+        Map<CaseType, Long> normalized =
+                new EnumMap<>(CaseType.class);
+
+        for (CaseType type : CaseType.values()) {
+
+            normalized.put(
+                    type,
+                    counts == null
+                            ? 0L
+                            : counts.getOrDefault(type, 0L)
+            );
+        }
+
+        counts = Collections.unmodifiableMap(normalized);
+    }
+
+    public long getCount(CaseType type) {
+
+        return counts.getOrDefault(type, 0L);
+    }
+
+    public long getTotalRecordCount() {
+
+        return counts.values()
+                .stream()
+                .mapToLong(Long::longValue)
+                .sum();
+    }
+
+    public long getTbcRecordCount() {
+        return getCount(CaseType.TBC);
+    }
+
+    public long getPayoutProposalRecordCount() {
+        return getCount(CaseType.PAYOUT_PROPOSAL);
+    }
+
+    public long getPayoutContractRecordCount() {
+        return getCount(CaseType.PAYOUT_CONTRACT);
+    }
+
+    public long getCsContractRecordCount() {
+        return getCount(CaseType.CS_CONTRACT);
+    }
+
+    public static PurgeMetricsDTO empty() {
+
+        return new PurgeMetricsDTO(Map.of());
     }
 }
 
 
-package com.bnpp.leasing.batchcasepurge.config;
 
-import org.springframework.boot.context.properties.ConfigurationProperties;
 
-import java.time.LocalTime;
-import java.time.ZoneId;
 
-@ConfigurationProperties(prefix = "retention.window")
-public record PurgeWindowProperties(
 
-        boolean enabled,
 
-        LocalTime start,
 
-        LocalTime stopNewWork,
+package com.bnpp.leasing.batchcasepurge.dto;
 
-        ZoneId zone
+import com.bnpp.leasing.batchcasepurge.domain.CaseType;
+
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.Map;
+
+public record ErrorRatesDTO(
+
+        Map<CaseType, Double> rates,
+
+        double totalErrorRate
 
 ) {
+
+    public ErrorRatesDTO {
+
+        Map<CaseType, Double> normalized =
+                new EnumMap<>(CaseType.class);
+
+        for (CaseType type : CaseType.values()) {
+
+            normalized.put(
+                    type,
+                    rates == null
+                            ? 0.0
+                            : rates.getOrDefault(type, 0.0)
+            );
+        }
+
+        rates = Collections.unmodifiableMap(normalized);
+    }
+
+    public double getRate(CaseType type) {
+
+        return rates.getOrDefault(type, 0.0);
+    }
+
+    public double getTotalErrorRate() {
+        return totalErrorRate;
+    }
+
+    public double getTbcErrorRate() {
+        return getRate(CaseType.TBC);
+    }
+
+    public double getPayoutProposalErrorRate() {
+        return getRate(CaseType.PAYOUT_PROPOSAL);
+    }
+
+    public double getPayoutContractErrorRate() {
+        return getRate(CaseType.PAYOUT_CONTRACT);
+    }
+
+    public double getCsContractErrorRate() {
+        return getRate(CaseType.CS_CONTRACT);
+    }
 }
+
+
+
+package com.bnpp.leasing.batchcasepurge.repository.projection;
+
+import com.bnpp.leasing.batchcasepurge.domain.CaseType;
+
+public interface CaseTypeCount {
+
+    CaseType getCaseType();
+
+    Long getTotal();
+}
+
+
+
+@Query("""
+    SELECT rc.caseType AS caseType,
+           COUNT(rc) AS total
+    FROM RetentionCase rc
+    WHERE rc.purgeStatus = :status
+      AND rc.purgeDate >= :start
+      AND rc.purgeDate < :end
+    GROUP BY rc.caseType
+    """)
+List<CaseTypeCount> countPurgedByCaseType(
+
+        @Param("status")
+        PurgeStatus status,
+
+        @Param("start")
+        Instant start,
+
+        @Param("end")
+        Instant end
+);
+
+
+
+
+
+@Query("""
+    SELECT rc.caseType AS caseType,
+           COUNT(rc) AS total
+    FROM RetentionCase rc
+    WHERE rc.purgeStatus IN :statuses
+      AND rc.updatedAt >= :start
+      AND rc.updatedAt < :end
+    GROUP BY rc.caseType
+    """)
+List<CaseTypeCount> countErrorsByCaseType(
+
+        @Param("statuses")
+        Collection<PurgeStatus> statuses,
+
+        @Param("start")
+        Instant start,
+
+        @Param("end")
+        Instant end
+);
+
+
+
+
+
+
+import com.bnpp.leasing.batchcasepurge
+        .repository.projection.CaseTypeCount;
+
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
+
+
+@Transactional
+public void finalizeReport() {
+
+    PurgeCycleEntity report = purgeReportRepository
+
+            .findFirstByPurgeEndTimeIsNullOrderByPurgeStartTimeDesc()
+
+            .orElseThrow(() ->
+                    new IllegalStateException(
+                            "No active purge report found"
+                    )
+            );
+
+    ZoneId zone = ZoneId.of("Europe/Paris");
+
+    Instant endInstant = clock.instant();
+
+    LocalDateTime endTime =
+            LocalDateTime.ofInstant(endInstant, zone);
+
+    Instant startInstant = report
+            .getPurgeStartTime()
+            .atZone(zone)
+            .toInstant();
+
+    List<CaseTypeCount> purgedCounts =
+            retentionCaseRepository.countPurgedByCaseType(
+                    PurgeStatus.PURGED,
+                    startInstant,
+                    endInstant
+            );
+
+    List<CaseTypeCount> errorCounts =
+            retentionCaseRepository.countErrorsByCaseType(
+
+                    EnumSet.of(
+                            PurgeStatus.ERROR_RETRYABLE,
+                            PurgeStatus.ERROR_FINAL
+                    ),
+
+                    startInstant,
+                    endInstant
+            );
+
+    for (CaseType type : CaseType.values()) {
+
+        report.setPurgedCount(type, 0L);
+        report.setErrorCount(type, 0L);
+    }
+
+    purgedCounts.forEach(count ->
+
+            report.setPurgedCount(
+                    count.getCaseType(),
+                    count.getTotal()
+            )
+    );
+
+    errorCounts.forEach(count ->
+
+            report.setErrorCount(
+                    count.getCaseType(),
+                    count.getTotal()
+            )
+    );
+
+    report.setPurgeEndTime(endTime);
+
+    purgeReportRepository.save(report);
+
+    log.info(
+            "Purge report finalized: cycle={}",
+            report.getCycleNumber()
+    );
+}
+
+
+
+
+
 
 
 
 package com.bnpp.leasing.batchcasepurge.service;
 
-import com.bnpp.leasing.batchcasepurge.config.PurgeWindowProperties;
-import com.bnpp.leasing.batchcasepurge.dto.LocalDateTimeDTO;
-
-import lombok.RequiredArgsConstructor;
+import com.bnpp.leasing.batchcasepurge.domain.CaseType;
+import com.bnpp.leasing.batchcasepurge.domain.PurgeCycleEntity;
+import com.bnpp.leasing.batchcasepurge.dto.ErrorRatesDTO;
+import com.bnpp.leasing.batchcasepurge.dto.PurgeMetricsDTO;
 
 import org.springframework.stereotype.Service;
 
-import java.time.Clock;
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
 
 @Service
-@RequiredArgsConstructor
-public class PurgeCycleService {
+public class PurgeReportCalculationService {
 
-    private final PurgeWindowProperties properties;
-    private final Clock clock;
+    public PurgeMetricsDTO calculatePurgedMetrics(
+            List<PurgeCycleEntity> cycles) {
 
-    public LocalDate getCurrentBusinessDate() {
+        Map<CaseType, Long> counts =
+                new EnumMap<>(CaseType.class);
 
-        LocalDateTime now = LocalDateTime.now(
-                clock.withZone(properties.zone())
-        );
+        for (CaseType type : CaseType.values()) {
 
-        return getBusinessDate(now);
-    }
+            long total = cycles.stream()
 
-    public LocalDate getBusinessDate(
-            LocalDateTime executionDateTime) {
+                    .mapToLong(cycle ->
+                            cycle.getPurgedCount(type)
+                    )
 
-        LocalDate date =
-                executionDateTime.toLocalDate();
+                    .sum();
 
-        LocalTime time =
-                executionDateTime.toLocalTime();
-
-        LocalTime start =
-                properties.start();
-
-        LocalTime end =
-                properties.stopNewWork();
-
-        boolean crossesMidnight =
-                start.isAfter(end);
-
-        if (crossesMidnight && time.isBefore(end)) {
-
-            return date.minusDays(1);
+            counts.put(type, total);
         }
 
-        return date;
+        return new PurgeMetricsDTO(counts);
     }
 
-    public LocalDateTimeDTO getPurgeWindowDateTime(
-            LocalDateTime executionDateTime) {
+    public PurgeMetricsDTO calculateErrorMetrics(
+            List<PurgeCycleEntity> cycles) {
 
-        LocalDate businessDate =
-                getBusinessDate(executionDateTime);
+        Map<CaseType, Long> counts =
+                new EnumMap<>(CaseType.class);
 
-        return getWindowForBusinessDate(
-                businessDate
-        );
+        for (CaseType type : CaseType.values()) {
+
+            long total = cycles.stream()
+
+                    .mapToLong(cycle ->
+                            cycle.getErrorCount(type)
+                    )
+
+                    .sum();
+
+            counts.put(type, total);
+        }
+
+        return new PurgeMetricsDTO(counts);
     }
 
-    public LocalDateTimeDTO getWindowForBusinessDate(
-            LocalDate businessDate) {
+    public ErrorRatesDTO calculateErrorRates(
 
-        LocalTime start =
-                properties.start();
+            PurgeMetricsDTO purgedMetrics,
 
-        LocalTime end =
-                properties.stopNewWork();
+            PurgeMetricsDTO errorMetrics) {
 
-        if (start.equals(end)) {
+        Map<CaseType, Double> rates =
+                new EnumMap<>(CaseType.class);
 
-            throw new IllegalStateException(
-                    "Invalid purge window: start equals end"
+        for (CaseType type : CaseType.values()) {
+
+            long purged =
+                    purgedMetrics.getCount(type);
+
+            long errors =
+                    errorMetrics.getCount(type);
+
+            rates.put(
+                    type,
+                    calculateRate(purged, errors)
             );
         }
 
-        LocalDateTime windowStart =
-                businessDate.atTime(start);
+        double totalRate = calculateRate(
 
-        LocalDateTime windowEnd =
-                start.isAfter(end)
+                purgedMetrics.getTotalRecordCount(),
 
-                        ? businessDate
-                                .plusDays(1)
-                                .atTime(end)
-
-                        : businessDate.atTime(end);
-
-        return new LocalDateTimeDTO(
-                windowStart,
-                windowEnd
+                errorMetrics.getTotalRecordCount()
         );
+
+        return new ErrorRatesDTO(
+                rates,
+                totalRate
+        );
+    }
+
+    public long calculateTotalTreatedRecords(
+
+            PurgeMetricsDTO purgedMetrics,
+
+            PurgeMetricsDTO errorMetrics) {
+
+        return purgedMetrics.getTotalRecordCount()
+
+                + errorMetrics.getTotalRecordCount();
+    }
+
+    private double calculateRate(
+            long purged,
+            long errors) {
+
+        long total = purged + errors;
+
+        if (total == 0) {
+            return 0.0;
+        }
+
+        return BigDecimal.valueOf(errors)
+
+                .multiply(BigDecimal.valueOf(100))
+
+                .divide(
+                        BigDecimal.valueOf(total),
+                        2,
+                        RoundingMode.HALF_UP
+                )
+
+                .doubleValue();
     }
 }
 
@@ -479,46 +525,180 @@ public class PurgeCycleService {
 
 
 
+private PurgeMetricsDTO mapPurgedMetrics(
+        PurgeCycleEntity entity) {
+
+    Map<CaseType, Long> counts =
+            new EnumMap<>(CaseType.class);
+
+    for (CaseType type : CaseType.values()) {
+
+        counts.put(
+                type,
+                entity.getPurgedCount(type)
+        );
+    }
+
+    return new PurgeMetricsDTO(counts);
+}
 
 
 
 
 
-retention:
+private PurgeMetricsDTO mapErrorMetrics(
+        PurgeCycleEntity entity) {
 
-  window:
-    enabled: true
-    start: "18:00"
-    stop-new-work: "01:45"
-    zone: Europe/Paris
+    Map<CaseType, Long> counts =
+            new EnumMap<>(CaseType.class);
 
-  cron:
+    for (CaseType type : CaseType.values()) {
 
-    file-import: "0 0/10 18-23,0-1 * * *"
+        counts.put(
+                type,
+                entity.getErrorCount(type)
+        );
+    }
 
-    archive: "0 5/10 18-23,0-1 * * *"
-
-    purge-cycle: "0 0/15 18-23,0-1 * * *"
-
-    purge-notification: "0 0 3 * * *"
-
-  archive:
-    max-cases: 50
-    max-retries: 3
-
-  purge:
-    page-size: 50
-    max-attempts: 3
-
-  tbc:
-    max-cases-per-search: 50
-    purge-after-month: 18
+    return new PurgeMetricsDTO(counts);
+}
 
 
 
 
-    
+
+.purgedMetrics(mapPurgedMetrics(entity))
+.errorMetrics(mapErrorMetrics(entity))
 
 
+
+
+
+
+private void addMetricsVariables(
+
+        Map<String, Object> variables,
+
+        PurgeMetricsDTO purged,
+
+        PurgeMetricsDTO errors,
+
+        ErrorRatesDTO errorRates) {
+
+    for (CaseType type : CaseType.values()) {
+
+        String suffix = switch (type) {
+
+            case TBC -> "Tbc";
+
+            case PAYOUT_PROPOSAL -> "PayoutProposal";
+
+            case PAYOUT_CONTRACT -> "PayoutContract";
+
+            case CS_CONTRACT -> "CsContract";
+        };
+
+        variables.put(
+                "purged" + suffix,
+                purged.getCount(type)
+        );
+
+        variables.put(
+                "error" + suffix,
+                errors.getCount(type)
+        );
+
+        variables.put(
+                "errorRate" + suffix,
+                errorRates.getRate(type)
+        );
+    }
+
+    variables.put(
+            "totalPurged",
+            purged.getTotalRecordCount()
+    );
+
+    variables.put(
+            "totalErrors",
+            errors.getTotalRecordCount()
+    );
+
+    variables.put(
+            "totalErrorRate",
+            errorRates.getTotalErrorRate()
+    );
+
+    variables.put(
+            "totalTreated",
+            purged.getTotalRecordCount()
+                    + errors.getTotalRecordCount()
+    );
+}
+
+
+
+private void addCycleMetrics(
+
+        Map<String, Object> variables,
+
+        PurgeReportCycleDTO cycle) {
+
+    PurgeMetricsDTO purged =
+            cycle.getPurgedMetrics();
+
+    PurgeMetricsDTO errors =
+            cycle.getErrorMetrics();
+
+    variables.put(
+            "purgedTbc",
+            purged.getCount(CaseType.TBC)
+    );
+
+    variables.put(
+            "purgedPayoutProposal",
+            purged.getCount(CaseType.PAYOUT_PROPOSAL)
+    );
+
+    variables.put(
+            "purgedPayoutContract",
+            purged.getCount(CaseType.PAYOUT_CONTRACT)
+    );
+
+    variables.put(
+            "purgedCsContract",
+            purged.getCount(CaseType.CS_CONTRACT)
+    );
+
+    variables.put(
+            "errorTbc",
+            errors.getCount(CaseType.TBC)
+    );
+
+    variables.put(
+            "errorPayoutProposal",
+            errors.getCount(CaseType.PAYOUT_PROPOSAL)
+    );
+
+    variables.put(
+            "errorPayoutContract",
+            errors.getCount(CaseType.PAYOUT_CONTRACT)
+    );
+
+    variables.put(
+            "errorCsContract",
+            errors.getCount(CaseType.CS_CONTRACT)
+    );
+
+    variables.put(
+            "totalPurged",
+            purged.getTotalRecordCount()
+    );
+
+    variables.put(
+            "totalErrors",
+            errors.getTotalRecordCount()
+    );
+}
 
 
