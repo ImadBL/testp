@@ -1,212 +1,413 @@
----
-boolean existsByCaseTypeAndCaseReference(
-        CaseType caseType,
-        String caseReference
-);
+--
+private void validateCase(RetentionCase retentionCase) {
 
-Optional<RetentionCase> findByCaseTypeAndCaseReference(
-        CaseType caseType,
-        String caseReference
-);
+    CaseType caseType = retentionCase.getCaseType();
 
-long countByCaseTypeInAndPurgeStatusIn(
-        Collection<CaseType> caseTypes,
-        Collection<PurgeStatus> purgeStatuses
-);
-
-
-@Lock(LockModeType.PESSIMISTIC_WRITE)
-@Query("""
-    SELECT rc
-    FROM RetentionCase rc
-    WHERE rc.caseType IN :caseTypes
-      AND rc.eligible = true
-      AND (
-          (
-              rc.purgeStatus IN :statuses
-              AND rc.claimedBy IS NULL
-          )
-          OR (
-              rc.purgeStatus = :inProgress
-              AND rc.claimedAt < :expiredBefore
-          )
-      )
-    ORDER BY rc.id
-    """)
-List<RetentionCase> findPurgeCandidates(
-        @Param("caseTypes")
-        Collection<CaseType> caseTypes,
-
-        @Param("statuses")
-        Collection<PurgeStatus> statuses,
-
-        @Param("inProgress")
-        PurgeStatus inProgress,
-
-        @Param("expiredBefore")
-        Instant expiredBefore,
-
-        Pageable pageable
-);
-
-
-
-import jakarta.persistence.LockModeType;
-import org.springframework.data.jpa.repository.Lock;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
-import org.springframework.data.domain.Pageable;
-
-import java.time.Instant;
-import java.util.Collection;
-import java.util.List;
-import java.util.Optional;
-
-
-
-package com.bnpp.leasing.batchcasepurge.service;
-
-import com.bnpp.leasing.batchcasepurge.domain.*;
-import com.bnpp.leasing.batchcasepurge.repository.*;
-
-import lombok.RequiredArgsConstructor;
-
-import org.springframework.data.domain.PageRequest;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.annotation.Propagation;
-
-import java.time.Instant;
-import java.time.Duration;
-import java.util.EnumSet;
-import java.util.List;
-import java.util.Set;
-
-@Service
-@RequiredArgsConstructor
-public class CaseClaimService {
-
-    private static final Duration CLAIM_TIMEOUT =
-            Duration.ofMinutes(30);
-
-    private static final Set<PurgeStatus> PURGE_STATUSES =
-            EnumSet.of(
-                    PurgeStatus.READY,
-                    PurgeStatus.ERROR_RETRYABLE
-            );
-
-    private final RetentionCaseRepository retentionCaseRepository;
-    private final ArchiveCaseRepository archiveCaseRepository;
-
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public List<Long> claimFilePurge(
-            int limit,
-            String worker) {
-
-        return claimPurge(
-                EnumSet.of(
-                        CaseType.CS_CONTRACT,
-                        CaseType.PAYOUT_CONTRACT
-                ),
-                limit,
-                worker
+    if (caseType == null) {
+        throw new InvalidPurgeConfigurationException(
+                "Missing case type"
         );
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public List<Long> claimAutomaticPurge(
-            int limit,
-            String worker) {
-
-        return claimPurge(
-                EnumSet.of(
-                        CaseType.TBC,
-                        CaseType.PAYOUT_PROPOSAL
-                ),
-                limit,
-                worker
+    if (!retentionCase.isEligible()) {
+        throw new InvalidPurgeConfigurationException(
+                "Case is not eligible for purge"
         );
     }
 
-    private List<Long> claimPurge(
-            Set<CaseType> caseTypes,
-            int limit,
-            String worker) {
-
-        if (limit <= 0) {
-            return List.of();
-        }
-
-        Instant now = Instant.now();
-
-        List<RetentionCase> cases =
-                retentionCaseRepository.findPurgeCandidates(
-                        caseTypes,
-                        PURGE_STATUSES,
-                        PurgeStatus.IN_PROGRESS,
-                        now.minus(CLAIM_TIMEOUT),
-                        PageRequest.of(0, limit)
-                );
-
-        cases.forEach(retentionCase -> {
-
-            retentionCase.setPurgeStatus(
-                    PurgeStatus.IN_PROGRESS
-            );
-
-            retentionCase.setClaimedBy(worker);
-            retentionCase.setClaimedAt(now);
-            retentionCase.setUpdatedAt(now);
-        });
-
-        retentionCaseRepository.saveAll(cases);
-
-        return cases.stream()
-                .map(RetentionCase::getId)
-                .toList();
+    if (!caseType.requiresArchive()) {
+        return;
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public List<Long> claimArchive(
-            int limit,
-            String worker) {
+    ArchiveCase archiveCase = retentionCase.getArchiveCase();
 
-        if (limit <= 0) {
-            return List.of();
-        }
+    if (archiveCase == null) {
+        throw new InvalidPurgeConfigurationException(
+                "Missing mandatory archive"
+        );
+    }
 
-        Instant now = Instant.now();
-
-        List<ArchiveCase> cases =
-                archiveCaseRepository.findArchiveCandidates(
-                        List.of(
-                                ArchiveStatus.PENDING,
-                                ArchiveStatus.REQUESTED,
-                                ArchiveStatus.ERROR_RETRYABLE
-                        ),
-                        ArchiveStatus.IN_PROGRESS,
-                        now.minus(CLAIM_TIMEOUT),
-                        PageRequest.of(0, limit)
-                );
-
-        cases.forEach(archiveCase -> {
-
-            archiveCase.setArchiveStatus(
-                    ArchiveStatus.IN_PROGRESS
-            );
-
-            archiveCase.setClaimedBy(worker);
-            archiveCase.setClaimedAt(now);
-            archiveCase.setUpdatedAt(now);
-        });
-
-        archiveCaseRepository.saveAll(cases);
-
-        return cases.stream()
-                .map(ArchiveCase::getId)
-                .toList();
+    if (archiveCase.getArchiveStatus() != ArchiveStatus.ARCHIVED) {
+        throw new InvalidPurgeConfigurationException(
+                "Mandatory archive not confirmed"
+        );
     }
 }
+
+
+
+public void purge(Long id, String workerId) {
+
+    RetentionCase retentionCase = findCase(id);
+
+    if (!canBeProcessedBy(retentionCase, workerId)) {
+        logIgnored(retentionCase, workerId);
+        return;
+    }
+
+    purgeCommon(retentionCase);
+}
+
+
+
+
+private void purgeCommon(RetentionCase retentionCase) {
+
+    try {
+
+        validateCase(retentionCase);
+
+        purgeCase(retentionCase);
+
+        markPurged(retentionCase);
+
+        log.info(
+                "Case successfully purged: type={}, reference={}",
+                retentionCase.getCaseType(),
+                retentionCase.getCaseReference()
+        );
+
+    } catch (InvalidPurgeConfigurationException exception) {
+
+        markFinalFailure(retentionCase, exception);
+
+        log.error(
+                "Invalid purge configuration: reference={}",
+                retentionCase.getCaseReference(),
+                exception
+        );
+
+    } catch (Exception exception) {
+
+        markTechnicalFailure(retentionCase, exception);
+
+        log.error(
+                "Technical purge failure: reference={}",
+                retentionCase.getCaseReference(),
+                exception
+        );
+
+    } finally {
+
+        releaseClaim(retentionCase);
+
+        retentionCase.setUpdatedAt(Instant.now());
+
+        repository.save(retentionCase);
+    }
+}
+
+
+
+
+@Override
+public boolean exists(String caseReference) {
+
+    try {
+
+        String caseRef = caseService.findCase(
+                caseReference,
+                CaseEnum.TOCOMPLETE
+        );
+
+        return caseRef != null && !caseRef.isBlank();
+
+    } catch (Exception exception) {
+
+        throw new IllegalStateException(
+                "Unable to check AMX case existence: "
+                        + caseReference,
+                exception
+        );
+    }
+}
+
+
+
+
+findEligibleTbcCases(
+        int limit,
+        int purgeAfterMonth
+)
+
+
+
+@Override
+public List<CaseInfo> findEligibleCases(
+        CaseType caseType,
+        int limit,
+        int purgeAfterMonth) {
+
+    if (caseType == null || !caseType.isAutomatic()) {
+
+        throw new IllegalArgumentException(
+                "Unsupported automatic case type: " + caseType
+        );
+    }
+
+    if (limit <= 0) {
+        return List.of();
+    }
+
+    return switch (caseType) {
+
+        case TBC ->
+                searchEligibleTbcCases(
+                        limit,
+                        purgeAfterMonth
+                );
+
+        case PAYOUT_PROPOSAL ->
+                searchEligiblePayoutProposals(
+                        limit,
+                        purgeAfterMonth
+                );
+
+        default ->
+                throw new IllegalArgumentException(
+                        "Unsupported case type: " + caseType
+                );
+    };
+}
+
+
+
+
+
+
+package com.bnpp.leasing.batchcasepurge.batch.tasklet;
+
+import com.bnpp.leasing.batchcasepurge.service.CaseClaimService;
+import com.bnpp.leasing.batchcasepurge.service.ProcessingWindowService;
+import com.bnpp.leasing.batchcasepurge.service.PurgeService;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.batch.core.scope.context.ChunkContext;
+import org.springframework.batch.core.step.StepContribution;
+import org.springframework.batch.core.step.tasklet.Tasklet;
+import org.springframework.batch.infrastructure.repeat.RepeatStatus;
+
+import java.util.List;
+import java.util.UUID;
+
+@Slf4j
+@RequiredArgsConstructor
+public class FilePurgeTasklet implements Tasklet {
+
+    private final CaseClaimService claimService;
+    private final PurgeService purgeService;
+    private final ProcessingWindowService windowService;
+
+    private final int pageSize;
+
+    @Override
+    public RepeatStatus execute(
+            StepContribution contribution,
+            ChunkContext chunkContext) {
+
+        if (!windowService.canTakeNewWork()) {
+
+            log.info("File purge processing window closed");
+
+            return RepeatStatus.FINISHED;
+        }
+
+        String workerId = "file-purge-" + UUID.randomUUID();
+
+        List<Long> ids = claimService.claimFilePurge(
+                pageSize,
+                workerId
+        );
+
+        if (ids.isEmpty()) {
+            return RepeatStatus.FINISHED;
+        }
+
+        log.info(
+                "{} contract cases claimed by {}",
+                ids.size(),
+                workerId
+        );
+
+        for (Long id : ids) {
+            purgeService.purge(id, workerId);
+        }
+
+        return windowService.canTakeNewWork()
+                ? RepeatStatus.CONTINUABLE
+                : RepeatStatus.FINISHED;
+    }
+}
+
+
+
+
+
+
+
+
+
+
+
+package com.bnpp.leasing.batchcasepurge.batch.tasklet;
+
+import com.bnpp.leasing.batchcasepurge.domain.CaseType;
+import com.bnpp.leasing.batchcasepurge.service.CaseClaimService;
+import com.bnpp.leasing.batchcasepurge.service.ProcessingWindowService;
+import com.bnpp.leasing.batchcasepurge.service.PurgeService;
+import com.bnpp.leasing.batchcasepurge.service.TbcDiscoveryService;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.batch.core.scope.context.ChunkContext;
+import org.springframework.batch.core.step.StepContribution;
+import org.springframework.batch.core.step.tasklet.Tasklet;
+import org.springframework.batch.infrastructure.repeat.RepeatStatus;
+
+import java.util.List;
+import java.util.UUID;
+
+@Slf4j
+@RequiredArgsConstructor
+public class TbcPurgeTasklet implements Tasklet {
+
+    private final TbcDiscoveryService discoveryService;
+    private final CaseClaimService claimService;
+    private final PurgeService purgeService;
+    private final ProcessingWindowService windowService;
+
+    private final int maxCases;
+    private final int purgeAfterMonth;
+
+    @Override
+    public RepeatStatus execute(
+            StepContribution contribution,
+            ChunkContext chunkContext) {
+
+        if (!windowService.canTakeNewWork()) {
+            return RepeatStatus.FINISHED;
+        }
+
+        String workerId =
+                "automatic-purge-" + UUID.randomUUID();
+
+        // Process existing cases first.
+        List<Long> ids = claimService.claimAutomaticPurge(
+                maxCases,
+                workerId
+        );
+
+        if (ids.isEmpty()) {
+
+            discoverAutomaticCases();
+
+            if (!windowService.canTakeNewWork()) {
+                return RepeatStatus.FINISHED;
+            }
+
+            ids = claimService.claimAutomaticPurge(
+                    maxCases,
+                    workerId
+            );
+        }
+
+        if (ids.isEmpty()) {
+            return RepeatStatus.FINISHED;
+        }
+
+        for (Long id : ids) {
+            purgeService.purge(id, workerId);
+        }
+
+        return windowService.canTakeNewWork()
+                ? RepeatStatus.CONTINUABLE
+                : RepeatStatus.FINISHED;
+    }
+
+    private void discoverAutomaticCases() {
+
+        for (CaseType caseType : CaseType.values()) {
+
+            if (!caseType.isAutomatic()) {
+                continue;
+            }
+
+            if (!windowService.canTakeNewWork()) {
+                break;
+            }
+
+            try {
+
+                int discovered = discoveryService.discover(
+                        caseType,
+                        maxCases,
+                        purgeAfterMonth
+                );
+
+                log.info(
+                        "Automatic discovery: type={}, count={}",
+                        caseType,
+                        discovered
+                );
+
+            } catch (Exception exception) {
+
+                log.error(
+                        "Automatic discovery failed: type={}",
+                        caseType,
+                        exception
+                );
+            }
+        }
+    }
+}
+
+
+
+
+
+
+@Bean
+FilePurgeTasklet filePurgeTasklet(
+        CaseClaimService claimService,
+        PurgeService purgeService,
+        ProcessingWindowService windowService,
+        @Value("${retention.purge.page-size:50}")
+        int pageSize) {
+
+    return new FilePurgeTasklet(
+            claimService,
+            purgeService,
+            windowService,
+            pageSize
+    );
+}
+
+
+
+
+
+@Bean
+TbcPurgeTasklet tbcPurgeTasklet(
+        TbcDiscoveryService discoveryService,
+        CaseClaimService claimService,
+        PurgeService purgeService,
+        ProcessingWindowService windowService,
+        TbcProperties properties) {
+
+    return new TbcPurgeTasklet(
+            discoveryService,
+            claimService,
+            purgeService,
+            windowService,
+            properties.maxCasesPerSearch(),
+            properties.purgeAfterMonth()
+    );
+}
+
 
 
 
