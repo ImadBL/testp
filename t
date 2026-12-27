@@ -1,3 +1,267 @@
+#!/usr/bin/env node
+/* Java project diagnostic export. Node.js >= 18, JDK >= 17 (21 recommended).
+ * Local only: no networking, no automatic compilation or external dependencies.
+ */
+(async function () {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const os = await import('node:os');
+  const { spawn } = await import('node:child_process');
+  const help = `Usage:
+node export-java-diagnostic.js <project> [output-directory] [options]
+
+--focus A,B           Full source of selected classes or exact relative paths
+--all-source          Full source of every indexed production Java file
+--imports             Include imports in signature index
+--include-tests       Include test Java sources
+--exclude a,b         Exclude directory names or exact relative paths
+--log compile.log     Include selected Maven ERROR lines (review before sharing)
+--java /path/to/java  JDK executable; defaults to JAVA_HOME/bin/java or PATH
+--java-release 21     Java source version (defaults to JDK version)
+--keep-format         Keep Java source formatting and comments
+--overwrite           Replace this tool's existing report files only
+--help                Show help
+
+Default: project inventory and Java signatures, no source bodies, no configs.
+--focus accepts exact Java basenames (with or without .java) or relative paths.
+Non-Java config files are emitted only if explicitly selected by relative path.
+Reports are local; check for sensitive information before sharing.
+`;
+  const args = process.argv.slice(2);
+  if (!args.length || args.includes('--help') || args.includes('-h')) {
+    console.log(help); return;
+  }
+  const pos = [], focus = [], exclude = new Set(), opts = {};
+  for (let i=0;i<args.length;i++) {
+    const a=args[i];
+    if (['--focus','--exclude','--log','--java','--java-release'].includes(a)) {
+      const v=args[++i]; if (!v || v.startsWith('--')) throw Error('Missing value: '+a);
+      if (a==='--focus') focus.push(...v.split(',').map(s=>s.trim().replaceAll('\\','/')).filter(Boolean));
+      else if(a==='--exclude') for(const p of v.split(',')) exclude.add(p.trim().replaceAll('\\','/'));
+      else opts[a]=v;
+    } else if (['--all-source','--imports','--include-tests','--keep-format','--overwrite'].includes(a)) opts[a]=true;
+    else if(a.startsWith('-')) throw Error('Unknown option: '+a);
+    else pos.push(a);
+  }
+  if(pos.length<1||pos.length>2) throw Error(help);
+  const root=await fs.realpath(path.resolve(pos[0]));
+  if(!(await fs.stat(root)).isDirectory()) throw Error('Project must be a directory');
+  const out=path.resolve(pos[1]||path.join(root,'diagnostic-export'));
+  if(out===root) throw Error('Use a separate output directory');
+  const ignored=new Set(['.git','.svn','.hg','.idea','.settings','.gradle','.cache','node_modules','target','build','out','bin','dist','coverage']);
+  const tests=new Set(['test','tests','__tests__','testfixtures','integrationtest','integration-tests','e2e']);
+  const resources=/\.(xml|ya?ml|properties|sql|json|wsdl|xsd|gradle|kts|groovy|conf|config|sh|bat|cmd|ps1|html|ftl|vm|txt|md|js|ts|css)$/i;
+  const javaFiles=[], otherFiles=[], skipped=[], warnings=[];
+  const relative=p=>path.relative(root,p).split(path.sep).join('/');
+  const self=await fs.realpath(process.argv[1]);
+  const reportNames=['00-project.txt','01-signatures.txt','02-selected-source.txt','03-compile-errors.txt'];
+  async function walk(dir){
+    for(const entry of (await fs.readdir(dir,{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
+      const p=path.join(dir,entry.name), r=relative(p), n=entry.name;
+      if(entry.isSymbolicLink()||p===out||p===self||n==='.env'||n.startsWith('.env.')) continue;
+      if(entry.isDirectory()){
+        if(n.startsWith('.')||ignored.has(n)||exclude.has(n)||exclude.has(r)||(!opts['--include-tests']&&tests.has(n.toLowerCase()))){skipped.push(r);continue;}
+        await walk(p);
+      }else if(entry.isFile()){
+        if(exclude.has(r)||exclude.has(n)||reportNames.includes(n))continue;
+        if(n.endsWith('.java')){
+          if(!opts['--include-tests']&&/^(Test[A-Z_$].*|.*(?:Test|Tests|IT|TestCase|ITCase|Spec))\.java$/.test(n)){skipped.push(r);continue;}
+          javaFiles.push(p);
+        }else if(resources.test(n)||['Dockerfile','Jenkinsfile','mvnw','gradlew'].includes(n)) otherFiles.push(p);
+      }
+    }
+  }
+  await walk(root);
+  if(!javaFiles.length) throw Error('No Java files found; check project path and exclusions.');
+  const selected=new Set();
+  for(const name of focus){
+    const hits=[...javaFiles,...otherFiles].filter(p=>{
+      const r=relative(p), base=path.basename(p);
+      return r===name || (p.endsWith('.java')&&!name.includes('/')&&(base===name||base===name+'.java'));
+    });
+    if(!hits.length) warnings.push('Focus not found: '+name);
+    else if(hits.length>1) throw Error('Ambiguous focus '+name+'; use exact relative path: '+hits.map(relative).join(', '));
+    else selected.add(hits[0]);
+  }
+  if(opts['--all-source']) for(const p of javaFiles) selected.add(p);
+  const utf8=new TextDecoder('utf-8',{fatal:true});
+  async function read(p){return utf8.decode(await fs.readFile(p));}
+
+  // Remove comments only when lexically outside Java literals.
+  // Preserve all text-block whitespace and fall back for Unicode escapes.
+  function compactJava(s){
+    if(/\\u+[\da-fA-F]{4}/.test(s)) return s;
+    let state='code', result='', i=0;
+    while(i<s.length){
+      const c=s[i], pair=s.slice(i,i+2), triple=s.slice(i,i+3);
+      if(state==='code'){
+        if(pair==='//'){i+=2;while(i<s.length&&!/[\r\n]/.test(s[i]))i++;continue;}
+        if(pair==='/*'){const end=s.indexOf('*/',i+2);if(end<0)return s;result+=' '+s.slice(i,end+2).replace(/[^\r\n]/g,'');i=end+2;continue;}
+        if(triple==='"""'){state='text';result+=triple;i+=3;continue;}
+        if(c==='"')state='string';else if(c==="'")state='char';
+      }else{
+        if(c==='\\'){result+=s.slice(i,i+2);i+=2;continue;}
+        if(state==='text'&&triple==='"""'){state='code';result+=triple;i+=3;continue;}
+        if((state==='string'&&c==='"')||(state==='char'&&c==="'"))state='code';
+      }
+      result+=c;i++;
+    }
+    if(state!=='code')return s;
+    // To avoid changing text-block values, keep all line formatting when one exists.
+    if(result.includes('"""'))return result;
+    return result.split(/\r\n|\n|\r/).map(x=>x.trim()).filter(Boolean).join('\n')+'\n';
+  }
+
+  // Javac's parse-only AST: no resolving dependencies, loading project classes,
+  // annotation processing, compiling project files or running application code.
+  const helper=String.raw`
+import java.io.*;
+import java.util.*;
+import javax.tools.*;
+import com.sun.source.tree.*;
+import com.sun.source.util.*;
+
+class JavaOutline {
+  static Trees trees;
+  static CompilationUnitTree unit;
+  static boolean imports;
+  static String flat(Object x) {return x==null?"":x.toString().replaceAll("\\s+"," ").trim();}
+  static String join(List<?> x,String separator){return String.join(separator,x.stream().map(JavaOutline::flat).toList());}
+  static String mods(ModifiersTree m){
+    String a=join(m.getAnnotations()," ");
+    String f=String.join(" ",m.getFlags().stream().map(Object::toString).toList());
+    return (a+" "+f).trim();
+  }
+  static String plus(String x){return x.isEmpty()?"":x+" ";}
+  static String types(List<?> x){return x.isEmpty()?"":"<"+join(x,", ")+">";}
+  static long line(Tree t){
+    long p=trees.getSourcePositions().getStartPosition(unit,t);
+    return p<0?0:unit.getLineMap().getLineNumber(p);
+  }
+  static void print(String x){System.out.println(x);}
+  static void cls(ClassTree c,String indent){
+    String name=c.getSimpleName().toString();
+    String key=switch(c.getKind()){case ANNOTATION_TYPE->"@interface";case ENUM->"enum";case INTERFACE->"interface";case RECORD->"record";default->"class";};
+    String suffix=(c.getExtendsClause()==null?"":" extends "+flat(c.getExtendsClause()))+
+      (c.getImplementsClause().isEmpty()?"":(c.getKind()==Tree.Kind.INTERFACE?" extends ":" implements ")+join(c.getImplementsClause(),", "))+
+      (c.getPermitsClause().isEmpty()?"":" permits "+join(c.getPermitsClause(),", "));
+    print(indent+"L"+line(c)+" "+plus(mods(c.getModifiers()))+key+" "+name+types(c.getTypeParameters())+suffix);
+    for(Tree member:c.getMembers()){
+      if(member instanceof ClassTree nested) cls(nested,indent+"  ");
+      else if(member instanceof MethodTree m){
+        String methodName=m.getName().contentEquals("<init>")?name:m.getName().toString();
+        String params=join(m.getParameters(),", ");
+        String signature=plus(mods(m.getModifiers()))+plus(types(m.getTypeParameters()))+
+          (m.getReturnType()==null?"":plus(flat(m.getReturnType())))+methodName+"("+params+")"+
+          (m.getThrows().isEmpty()?"":" throws "+join(m.getThrows(),", "))+
+          (m.getDefaultValue()==null?"":" [default value]");
+        print(indent+"  L"+line(m)+" "+signature+";");
+      }else if(member instanceof VariableTree v){
+        String kind=v.getType()==null?"":flat(v.getType())+" ";
+        print(indent+"  L"+line(v)+" "+plus(mods(v.getModifiers()))+kind+v.getName()+
+          (v.getInitializer()==null?"":" [initializer]")+";");
+      }else if(member instanceof BlockTree b){
+        print(indent+"  L"+line(b)+" "+(b.isStatic()?"static ":"")+"[initializer block]");
+      }
+    }
+  }
+  public static void main(String[] args)throws Exception{
+    imports=Boolean.parseBoolean(args[0]);
+    JavaCompiler compiler=ToolProvider.getSystemJavaCompiler();
+    if(compiler==null)throw new IllegalStateException("Full JDK required");
+    var files=new BufferedReader(new InputStreamReader(System.in,java.nio.charset.StandardCharsets.UTF_8)).lines().toList();
+    DiagnosticCollector<JavaFileObject> dc=new DiagnosticCollector<>();
+    try(var fm=compiler.getStandardFileManager(dc,Locale.ROOT,java.nio.charset.StandardCharsets.UTF_8)){
+      var options=new ArrayList<String>(List.of("-proc:none"));
+      if(args.length>1&&!args[1].isEmpty())options.addAll(List.of("--source",args[1]));
+      JavacTask task=(JavacTask)compiler.getTask(null,fm,dc,options,null,fm.getJavaFileObjectsFromStrings(files));
+      trees=Trees.instance(task);
+      for(CompilationUnitTree u:task.parse()){
+        unit=u;
+        print("=== "+java.nio.file.Path.of(u.getSourceFile().toUri()).toString()+" ===");
+        if(u.getPackageName()!=null)print("package "+u.getPackageName()+";");
+        if(imports)for(ImportTree imp:u.getImports())print(flat(imp));
+        for(Tree t:u.getTypeDecls())if(t instanceof ClassTree c)cls(c,"");
+      }
+      for(var d:dc.getDiagnostics()){
+        if(d.getKind()==Diagnostic.Kind.ERROR)
+          System.err.println("PARSE ERROR "+(d.getSource()==null?"":d.getSource().getName())+":"+d.getLineNumber()+" "+d.getMessage(Locale.ROOT));
+      }
+    }
+  }
+}
+`;
+  const java=opts['--java']||(process.env.JAVA_HOME?path.join(process.env.JAVA_HOME,'bin',process.platform==='win32'?'java.exe':'java'):'java');
+  function launch(tempFile){
+    return new Promise((resolve,reject)=>{
+      const child=spawn(java,[tempFile,String(!!opts['--imports']),opts['--java-release']||''],{stdio:['pipe','pipe','pipe'],windowsHide:true});
+      const stdout=[],stderr=[];
+      child.stdout.on('data',x=>stdout.push(x));child.stderr.on('data',x=>stderr.push(x));
+      child.on('error',reject);child.stdin.on('error',reject);
+      child.on('close',code=>{const err=Buffer.concat(stderr).toString('utf8');if(code!==0)reject(Error('JDK outline failed: '+err));else resolve({text:Buffer.concat(stdout).toString('utf8'),err});});
+      if(javaFiles.some(p=>/[\r\n]/.test(p))) {child.kill();reject(Error('Unsupported newline in a filename'));return;}
+      child.stdin.end(javaFiles.join('\n')+'\n','utf8');
+    });
+  }
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'java-outline-'));
+  let outline;
+  try{
+    const helperPath=path.join(temp,'JavaOutline.java');
+    await fs.writeFile(helperPath,helper,'utf8');
+    outline=await launch(helperPath);
+  }finally{await fs.rm(temp,{recursive:true,force:true});}
+  function relativeOutput(s){return s.replaceAll(root+path.sep,'').replaceAll(root.split(path.sep).join('/')+'/','');}
+  const index=relativeOutput(outline.text);
+  const parseErrors=relativeOutput(outline.err).trim();
+  if(parseErrors)warnings.push(parseErrors);
+  const chunks=[];
+  for(const p of [...selected].sort()){
+    let content=await read(p);
+    if(p.endsWith('.java')&&!opts['--keep-format'])content=compactJava(content);
+    chunks.push('=== '+relative(p)+' ===\n'+content.trimEnd()+'\n');
+  }
+  let log='';
+  if(opts['--log']){
+    const logPath=path.resolve(opts['--log']);
+    const lines=(await read(logPath)).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').split(/\r?\n/);
+    const errors=lines.filter(x=>/^\s*\[ERROR\]/.test(x));
+    log=relativeOutput([...new Set(errors)].join('\n'))||'No [ERROR] line found; inspect original log.';
+  }
+  const inventory=[
+    'PROJECT '+path.basename(root),
+    'JAVA '+javaFiles.length+' | OTHER LISTED '+otherFiles.length+' | SELECTED SOURCE '+selected.size,
+    '== JAVA ==',...javaFiles.map(relative),
+    '== CONFIG / OTHER (names only) ==',...otherFiles.map(relative),
+    '== EXCLUDED ==',...skipped,
+    '== WARNINGS ==',...(warnings.length?warnings:['none']),
+    'Review files before sharing. Signatures are syntactic; generated Lombok/MapStruct members are not expanded.'
+  ].join('\n')+'\n';
+  const reports=new Map([['00-project.txt',inventory],['01-signatures.txt',index]]);
+  if(chunks.length)reports.set('02-selected-source.txt',chunks.join('\n'));
+  if(opts['--log'])reports.set('03-compile-errors.txt',log+'\n');
+  await fs.mkdir(out,{recursive:true});
+  if(await fs.realpath(out)!==out)throw Error('Use a real output path (no symlink aliases).');
+  // Preflight so an existing report never gets silently overwritten.
+  for(const n of reportNames){
+    try{
+      const stat=await fs.lstat(path.join(out,n));
+      if(!stat.isFile()||stat.isSymbolicLink())throw Error('Not a regular report file: '+n);
+      if(!opts['--overwrite']&&reports.has(n))throw Error('Report already exists: '+n+' (use --overwrite)');
+      if(opts['--overwrite']&&!reports.has(n))console.warn('Old report not refreshed: '+n+' (do not use it as current output)');
+    }catch(e){if(e.code!=='ENOENT')throw e;}
+  }
+  for(const [name,value] of reports){
+    await fs.writeFile(path.join(out,name),value,{encoding:'utf8',flag:opts['--overwrite']?'w':'wx'});
+    console.log(name+' | '+value.split('\n').length+' lines | '+Buffer.byteLength(value)+' bytes');
+  }
+  if(warnings.length)console.warn('Warnings in 00-project.txt. Review incomplete outlines.');
+  console.log('Done: '+out);
+})().catch(e=>{console.error(e.message);process.exitCode=1;});
+
+
+
+
+
 RetentionCase.java: 
 @Column(name = "NEXT_RETRY_AT")
 private Instant nextRetryAt;
